@@ -64,6 +64,7 @@ If anything fails or is interrupted after the server stops, `restore.sh` puts th
 Everyone on the server is disconnected while it restarts; teamspeak-bot reconnects by itself (see [teamspeak-bot](#teamspeak-bot)). To restore, follow [Recover one app](https://tech.flyindycenter.com/operations/recover-one-app/). In short, on the VPS as `deploy`, `backups list teamspeak-server` shows the backups and `backups restore teamspeak-server <backup>` fetches, decrypts and restores one.
 
 To run the scripts by hand instead, as `deploy`, keep the archive out of `~/backups/teamspeak-server/`, which the runner empties on every backup.
+
 ```bash
 cd ~/apps/teamspeak-server
 mkdir -p -m 700 ~/teamspeak-before-restore
@@ -162,6 +163,7 @@ npm run build
 A deploy that changes `deploy/docker-compose.yml` recreates the container, which disconnects everyone on the server for a few seconds. Merge those changes when the server is quiet. A deploy that changes nothing in `deploy/` leaves the container running.
 
 teamspeak-bot reconnects by itself after a deploy recreates the TeamSpeak container.
+
 The image is pinned by digest so a deploy never pulls a rebuilt tag and recreates the container by surprise. Upgrading TeamSpeak is a change to the image line: the tag and its digest together. The server upgrades its database on first start and can't go back to an older version, so take a backup first: `backups now teamspeak-server` on the VPS, as `deploy`.
 
 The deploy goes to the server named by `SERVER` at the top of `build-and-deploy.yml`, `ALEXANDRIA`, using the organization's four `ALEXANDRIA_*` variables and secrets (`ALEXANDRIA_HOST`, `ALEXANDRIA_DEPLOY_USER`, `ALEXANDRIA_DEPLOY_SSH_KEY`, `ALEXANDRIA_KNOWN_HOSTS`). An org admin adds this repository to all four before the first deploy; until then, the deploy's Set up SSH step fails, naming each one it can't see.
