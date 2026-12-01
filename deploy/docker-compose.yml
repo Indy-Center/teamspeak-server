@@ -27,7 +27,7 @@ services:
         max-file: "5"
 
   # Applies larry's TeamSpeak jobs over ServerQuery (bot/). Only started with the `bot` profile, which
-  # only ALEXANDRIA's deploy turns on: it must never run against the droplet's server.
+  # only ALEXANDRIA's deploy turns on: it must never run anywhere else.
   teamspeak-bot:
     # On main, the deploy pushes this image and pins this line to the build's commit.
     image: ghcr.io/indy-center/teamspeak-bot:latest
