@@ -110,9 +110,13 @@ teamspeak-bot (`bot/`) carries out the role sync's TeamSpeak changes. It holds n
   - A job whose `add` or `remove` names an admin group (1 Guest Server Query, 2 Admin Server Query, 6 Server Admin, 8 Guest, 27 the bot's own) is refused before any ServerQuery command: answered `failed` with `error: "admin group <id>"` and acked. The list is `ADMIN_GROUPS` in `bot/src/jobs.ts`, the same as larry's.
 - `{ jobId, type: "report-accounts", groups: number[] }`: answered with one `accounts` result and acked. `holders` is every client in the client database holding at least one of `groups`, once each, with all its server groups; `connected` is the UIDs connected now, query clients excluded. A ServerQuery error is answered `failed` and retried.
 - `{ jobId, type: "send-text", uid, text }`: just before sending, looks the UID up (`clientgetids`) and sends `text` as a private message to every client holding it, so an identity connected twice gets it on each. By UID rather than client ID because TeamSpeak hands a freed client ID to the next client that joins. Answered `applied` and acked. A UID no client holds (the person has left) is answered `failed` with `error: "not connected"`, and a job with no `uid` (the shape before this one) `failed` with `error: "no uid"`; both are acked, since a retry can't help. Any other ServerQuery error is answered `failed` and retried.
+- `{ jobId, type: "sync-position-groups", tags: string[], known: number[] }`: makes the position groups match `tags`, in order, and answers with one `position-groups` result listing each tag's sgid, then acks. `known` is every sgid larry believes is a position group; the bot keeps no list of its own, and never renames, changes or deletes a group not in `known`. A known sgid no longer on the server is ignored.
+  - A known group named by a tag keeps it. Each other tag takes a leftover known group, renamed, or else a new group; known groups still left over are deleted.
+  - Each position group gets `i_client_talk_power` = the number of tags less its index (the last gets 1), `i_group_sort_id` = one above the highest sort id of any group not in `known`, plus its index, `i_group_show_name_in_tree` = 1, and `i_group_needed_member_add_power`, `i_group_needed_member_remove_power` and `i_group_needed_modify_power` = 50, the bot's own powers. Only values that differ are set, so a run with nothing to change only reads.
+  - A `known` naming an admin group is refused before any ServerQuery command: `failed` with `error: "admin group <id>"`, acked. A tag that names a group not in `known` is refused before any change: `failed` with `error: "name taken: <tag> (sgid <n>)"`, acked; the bot never takes over a group it wasn't given. Any ServerQuery error is answered `failed` with the error, and retried.
 - A job type the bot doesn't know is answered `failed` (`unknown job type: <type>`) and retried.
 
-**Results**, as JSON: `{ type: "applied", jobId }`, `{ type: "failed", jobId, error? }`, `{ type: "heartbeat", at }`, `{ type: "reconnected", at }`, `{ type: "accounts", holders: { uid, groups: number[] }[], connected: string[] }` and `{ type: "client-connected", uid, clientId, nickname }`, where `at` is an ISO 8601 time. The job and result shapes are in `bot/src/teamspeak-shape.ts`, a copy of indy-larry's `worker/src/teamspeak-shape.ts`: there is no shared package, so a change to one is made to the other.
+**Results**, as JSON: `{ type: "applied", jobId }`, `{ type: "failed", jobId, error? }`, `{ type: "heartbeat", at }`, `{ type: "reconnected", at }`, `{ type: "accounts", holders: { uid, groups: number[] }[], connected: string[] }`, `{ type: "client-connected", uid, clientId, nickname }` and `{ type: "position-groups", jobId, groups: { tag, sgid }[] }`, where `at` is an ISO 8601 time. The job and result shapes are in `bot/src/teamspeak-shape.ts`, a copy of indy-larry's `worker/src/teamspeak-shape.ts`: there is no shared package, so a change to one is made to the other.
 
 **When things fail**, it retries rather than exiting, so a deploy never sees it restart:
 
@@ -126,12 +130,19 @@ teamspeak-bot (`bot/`) carries out the role sync's TeamSpeak changes. It holds n
 
 | Setting | GitHub setting | What it is |
 | ------- | -------------- | ---------- |
-| `QUERY_USER` | variable `ENV_QUERY_USER` | The bot's own ServerQuery login: it can set server groups and send messages, and can't administer the server |
+| `QUERY_USER` | variable `ENV_QUERY_USER` | The bot's own ServerQuery login, in the `Role Sync` group (27): it can set server groups, send messages and keep the position groups, and can't administer the server. Its permissions are listed below |
 | `QUERY_PASSWORD` | secret `ENV_QUERY_PASSWORD` | That login's password |
 | `LARRY_URL` | variable `ENV_LARRY_URL` | larry's Worker, e.g. `https://<worker>.workers.dev` |
 | `LARRY_SECRET` | secret `ENV_LARRY_SECRET` | The secret larry's teamspeak-bot routes check: the same value as indy-larry's `ENV_TEAMSPEAK_BOT_SECRET` |
 
 `QUERY_HOST` and `QUERY_PORT` are set in the compose file (`teamspeak` and `10011`).
+
+**The bot's permissions**, set by hand on the server's `Role Sync` group (they are server data, so not in this repository):
+
+- `i_group_member_add_power` and `i_group_member_remove_power` 50: it can give and take any group that needs 50 or less, managed and position groups alike. Admin groups need more.
+- `i_group_modify_power` 50: it can rename, change and delete any group that needs 50 or less to modify, so admin groups must need more than 50.
+- `b_virtualserver_servergroup_create` and `b_virtualserver_servergroup_delete`: it makes and deletes position groups.
+- The permission-modify and grant powers for the six permissions a position group holds: `i_client_talk_power`, `i_group_sort_id`, `i_group_show_name_in_tree`, `i_group_needed_member_add_power`, `i_group_needed_member_remove_power` and `i_group_needed_modify_power`.
 
 **The `bot` profile.** The service only starts with `--profile bot`. The deploy passes it, so the bot runs beside TeamSpeak on ALEXANDRIA; CI doesn't. On the server, pass it to any `docker compose` command meant to include the bot, such as `ps`, `logs` and `down`. The bot must never run anywhere else.
 

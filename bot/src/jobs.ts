@@ -1,4 +1,4 @@
-import { QUERY_ERRORS, QueryError, isQueryError, type QuerySession } from './serverquery.js';
+import { QUERY_ERRORS, QueryError, isQueryError, type QuerySession, type ServerGroup } from './serverquery.js';
 import type { TsJob, TsResult } from './teamspeak-shape.js';
 
 /**
@@ -27,6 +27,8 @@ export async function applyJob(session: QuerySession, job: TsJob): Promise<Outco
         return { jobId, ack: true, result: await reportAccounts(session, job.groups) };
       case 'send-text':
         return await sendText(session, job);
+      case 'sync-position-groups':
+        return await syncPositionGroups(session, job);
       default:
         return retry(jobId, `unknown job type: ${(job as { type: unknown }).type}`);
     }
@@ -58,6 +60,77 @@ async function setGroups(session: QuerySession, job: Extract<TsJob, { type: 'set
     await during(`removing group ${group}`, tolerate(session.removeServerGroup(databaseId, group), QUERY_ERRORS.notInGroup));
   }
   return undefined;
+}
+
+/**
+ * The power a client needs to add a member to a position group, remove one, or change the group:
+ * teamspeak-bot's own, so only the bot gives position groups (admin groups need more).
+ */
+const POSITION_GROUP_POWER = 50;
+
+/** What every position group holds: its place in the order (talk power, sort id) and its name shown in the tree. */
+function positionPermissions(talkPower: number, sortId: number): Record<string, number> {
+  return {
+    i_client_talk_power: talkPower,
+    i_group_sort_id: sortId,
+    i_group_show_name_in_tree: 1,
+    i_group_needed_member_add_power: POSITION_GROUP_POWER,
+    i_group_needed_member_remove_power: POSITION_GROUP_POWER,
+    i_group_needed_modify_power: POSITION_GROUP_POWER,
+  };
+}
+
+/**
+ * Makes the position groups match `job.tags`, in order. A group is a position group only if `job.known`
+ * names it, so any other group is never renamed, changed or deleted. A known group named by a tag keeps
+ * it; each other tag takes a leftover known group (renamed) or a new one; known groups left over after
+ * that are deleted. Only what differs is changed, so a re-run with the same groups only reads.
+ */
+async function syncPositionGroups(session: QuerySession, job: Extract<TsJob, { type: 'sync-position-groups' }>): Promise<Outcome> {
+  const { jobId, tags, known } = job;
+  const admin = known.find((group) => ADMIN_GROUPS.includes(group));
+  if (admin !== undefined) return giveUp(jobId, `admin group ${admin}`);
+
+  const groups = await during('listing server groups', session.serverGroups());
+  // A known sgid that is no longer on the server drops out here.
+  const ours = groups.filter((group) => known.includes(group.sgid));
+  const others = groups.filter((group) => !known.includes(group.sgid));
+
+  const wanted = new Set(tags);
+  const kept = new Map<string, ServerGroup>();
+  for (const group of ours) if (wanted.has(group.name) && !kept.has(group.name)) kept.set(group.name, group);
+  const leftover = ours.filter((group) => kept.get(group.name) !== group);
+
+  // A tag the server already gives a group the job doesn't name: never adopt it, and change nothing.
+  for (const tag of tags) {
+    const taken = kept.has(tag) ? undefined : others.find((group) => group.name === tag);
+    if (taken) return giveUp(jobId, `name taken: ${tag} (sgid ${taken.sgid})`);
+  }
+
+  const firstSortId = Math.max(0, ...others.map((group) => group.sortId)) + 1;
+  const result: { tag: string; sgid: number }[] = [];
+  for (const [index, tag] of tags.entries()) {
+    let sgid = kept.get(tag)?.sgid;
+    let held: Record<string, number> | undefined;
+    if (sgid === undefined) {
+      const reused = leftover.shift();
+      if (reused) {
+        sgid = reused.sgid;
+        await during(`renaming group ${sgid}`, session.renameServerGroup(sgid, tag));
+      } else {
+        sgid = await during(`creating group ${tag}`, session.createServerGroup(tag));
+        held = {}; // A new group holds none of them yet.
+      }
+    }
+    const current = held ?? (await during(`reading group ${sgid}'s permissions`, session.groupPermissions(sgid)));
+    const wantedPermissions = positionPermissions(tags.length - index, firstSortId + index);
+    const changes = Object.fromEntries(Object.entries(wantedPermissions).filter(([name, value]) => current[name] !== value));
+    if (Object.keys(changes).length > 0) await during(`setting group ${sgid}'s permissions`, session.setGroupPermissions(sgid, changes));
+    result.push({ tag, sgid });
+  }
+  for (const group of leftover) await during(`deleting group ${group.sgid}`, session.deleteServerGroup(group.sgid));
+
+  return { jobId, ack: true, result: { type: 'position-groups', jobId, groups: result } };
 }
 
 /** A ServerQuery error from `command` says what the bot was doing, so the log names the group. */
