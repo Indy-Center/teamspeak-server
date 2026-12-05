@@ -51,6 +51,21 @@ const answer: Answer = (name, args, positional) => {
       return [OK];
     case 'sendtextmessage':
       return args['target'] === '1' && args['targetmode'] === '1' ? [OK] : ['error id=512 msg=invalid\\sclientID'];
+    case 'servergrouplist':
+      return [
+        'sgid=6 name=Fake\\sAdmin type=1 iconid=0 savedb=1 sortid=10 namemode=0 n_modifyp=75 n_member_addp=75 n_member_removep=75|sgid=101 name=QQA\\s20 type=1 iconid=0 savedb=1 sortid=57 namemode=0 n_modifyp=50 n_member_addp=50 n_member_removep=50',
+        OK,
+      ];
+    case 'servergroupadd':
+      return args['name'] === 'QQA 20' ? ['error id=1282 msg=database\\sduplicate\\sentry'] : ['sgid=102', OK];
+    case 'servergrouprename':
+    case 'servergroupdel':
+    case 'servergroupaddperm':
+      return [OK];
+    case 'servergrouppermlist':
+      // TeamSpeak's answer for a group holding no permissions.
+      if (args['sgid'] === '102') return ['error id=1281 msg=database\\sempty\\sresult\\sset'];
+      return ['sgid=101 permsid=i_client_talk_power permvalue=2 permnegated=0 permskip=0|permsid=i_group_sort_id permvalue=57 permnegated=0 permskip=0', OK];
     default:
       return ['error id=256 msg=command\\snot\\sfound'];
   }
@@ -146,6 +161,36 @@ describe('ts3Connector', () => {
     await session.sendText(1, 'Hello there');
     expect(server?.commands.at(-1)).toBe('sendtextmessage target=1 targetmode=1 msg=Hello\\sthere');
     await expect(session.sendText(9, 'Hello')).rejects.toMatchObject({ id: '512' });
+  });
+
+  it('lists, creates, renames and deletes server groups, passing TeamSpeak error ids on', async () => {
+    session = await connect();
+    expect(await session.serverGroups()).toEqual([
+      { sgid: 6, name: 'Fake Admin', sortId: 10 },
+      { sgid: 101, name: 'QQA 20', sortId: 57 },
+    ]);
+    expect(await session.createServerGroup('QQB APP')).toBe(102);
+    await expect(session.createServerGroup('QQA 20')).rejects.toMatchObject({ id: '1282' });
+    await session.renameServerGroup(101, 'QQA 30');
+    await session.deleteServerGroup(101);
+    expect(server?.commands.slice(-5)).toEqual([
+      'servergrouplist',
+      'servergroupadd name=QQB\\sAPP type=1',
+      'servergroupadd name=QQA\\s20 type=1',
+      'servergrouprename sgid=101 name=QQA\\s30',
+      'servergroupdel sgid=101 force=1',
+    ]);
+  });
+
+  it("reads a group's permissions by name, none for a group holding none, and sets several in one command", async () => {
+    session = await connect();
+    expect(await session.groupPermissions(101)).toEqual({ i_client_talk_power: 2, i_group_sort_id: 57 });
+    expect(server?.commands.at(-1)).toBe('servergrouppermlist -permsid sgid=101');
+    expect(await session.groupPermissions(102)).toEqual({});
+    await session.setGroupPermissions(101, { i_client_talk_power: 3, i_group_show_name_in_tree: 1 });
+    expect(server?.commands.at(-1)).toBe(
+      'servergroupaddperm sgid=101 permsid=i_client_talk_power permvalue=3 permnegated=0 permskip=0|permsid=i_group_show_name_in_tree permvalue=1 permnegated=0 permskip=0',
+    );
   });
 
   it('tells the bot when the server closes the connection', async () => {
