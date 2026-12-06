@@ -538,9 +538,10 @@ describe('sync-position-groups', () => {
   });
 
   it('converges when the same job runs again after a try cut off part-way', async () => {
-    // The first try creates all three groups and sets the first one's permissions, then is refused.
-    teamspeak.failCommand = { prefix: 'servergroupaddperm 101', error: new QueryError('2568', 'insufficient client permissions') };
+    // The first try creates the first group and sets two of its permissions, then is refused.
+    teamspeak.refusedPermissions.add('i_group_show_name_in_tree');
     expect((await sync(TAGS, [])).ack).toBe(false);
+    teamspeak.refusedPermissions.clear();
     teamspeak.failCommand = { prefix: 'servergroupadd QQB', error: new QueryError('2568', 'insufficient client permissions') };
     expect((await sync(['QQA 10', 'QQA 20', 'QQB APP', 'QQC APP'], [])).ack).toBe(false);
 
@@ -566,6 +567,20 @@ describe('sync-position-groups', () => {
       ack: false,
       result: { type: 'failed', jobId: 'job-1', error: 'ServerQuery error 2568: insufficient client permissions (failed_permid 4), creating group QQA 20' },
     });
+  });
+
+  it('names the permission and value TeamSpeak refused, and sets the ones it allows', async () => {
+    teamspeak.refusedPermissions.add('i_group_sort_id');
+
+    const outcome = await sync(TAGS, []);
+
+    expect(outcome).toEqual({
+      jobId: 'job-1',
+      ack: false,
+      result: { type: 'failed', jobId: 'job-1', error: "ServerQuery error 2570: insufficient permission modify power, setting group 100's i_group_sort_id to 56" },
+    });
+    // The first group got the one permission before the refused one; nothing after it was tried.
+    expect(positionGroups()).toEqual([{ sgid: 100, name: 'QQA 10', permissions: { i_client_talk_power: 3 } }]);
   });
 });
 
