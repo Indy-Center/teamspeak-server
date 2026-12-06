@@ -215,7 +215,7 @@ describe('sync-position-groups', () => {
   }
 
   function writes(): string[] {
-    return teamspeak.commands.filter((command) => !/^servergroup(list|permlist)\b/.test(command));
+    return teamspeak.commands.filter((command) => !/^servergroup(list|permlist|clientlist)\b/.test(command));
   }
 
   it('makes one group per tag on the first run, each with its place in the order, and reports every sgid', async () => {
@@ -334,8 +334,14 @@ describe('sync-position-groups', () => {
     expect(teamspeak.groups()).toEqual(before);
   });
 
-  it('fails a tag whose name a group it was not given holds, leaving that group alone and changing nothing', async () => {
-    teamspeak.addGroup(30, 'QQA 20', { i_group_sort_id: 12 });
+  it.each([
+    ['has a member', { i_group_sort_id: 12 }, true],
+    ['holds a permission a position group does not', { i_group_sort_id: 12, b_client_ignore_antiflood: 1 }, false],
+    ['needs another power to add a member', { i_group_needed_member_add_power: 75 }, false],
+    ['needs another power to modify it', { i_client_talk_power: 2, i_group_needed_modify_power: 0 }, false],
+  ])('fails a tag whose name a group it was not given holds when that group %s, leaving it alone and changing nothing', async (_name, permissions, member) => {
+    teamspeak.addGroup(30, 'QQA 20', permissions);
+    if (member) teamspeak.addClient(UID, '41', [30]);
     const before = teamspeak.groups();
 
     const outcome = await sync(TAGS, []);
@@ -343,6 +349,39 @@ describe('sync-position-groups', () => {
     expect(outcome).toEqual({ jobId: 'job-1', ack: true, result: { type: 'failed', jobId: 'job-1', error: 'name taken: QQA 20 (sgid 30)' } });
     expect(writes()).toEqual([]);
     expect(teamspeak.groups()).toEqual(before);
+    expect(teamspeak.groupsOf(UID)).toEqual(member ? [30] : []);
+  });
+
+  it('never takes over an admin group, even one that looks like a position group', async () => {
+    const before = teamspeak.groups();
+
+    const outcome = await sync(['QQA 10', 'Fake Guest'], []);
+
+    expect(outcome.result).toEqual({ type: 'failed', jobId: 'job-1', error: 'name taken: Fake Guest (sgid 8)' });
+    expect(writes()).toEqual([]);
+    expect(teamspeak.groups()).toEqual(before);
+  });
+
+  it('takes over an empty group holding only position permissions, or none, and gives it its place', async () => {
+    teamspeak.addGroup(30, 'QQA 20', { i_client_talk_power: 9, i_group_needed_member_add_power: 50 });
+    teamspeak.addGroup(31, 'QQB APP');
+
+    const outcome = await sync(TAGS, []);
+
+    expect(outcome.result).toEqual({
+      type: 'position-groups',
+      jobId: 'job-1',
+      groups: [
+        { tag: 'QQA 10', sgid: 100 },
+        { tag: 'QQA 20', sgid: 30 },
+        { tag: 'QQB APP', sgid: 31 },
+      ],
+    });
+    expect(positionGroups()).toEqual([
+      { sgid: 30, name: 'QQA 20', permissions: position(2, 57) },
+      { sgid: 31, name: 'QQB APP', permissions: position(1, 58) },
+      { sgid: 100, name: 'QQA 10', permissions: position(3, 56) },
+    ]);
   });
 
   it('never renames, changes or deletes a group not in known', async () => {
@@ -360,15 +399,36 @@ describe('sync-position-groups', () => {
     }
   });
 
-  it('makes no second group when the same job is applied again, as after its lease ran out', async () => {
-    await sync(TAGS, []);
+  it('converges when the same job is applied again, as after its lease ran out, making no second group', async () => {
+    const first = await sync(TAGS, []);
     const before = teamspeak.groups();
+    teamspeak.commands.length = 0;
 
     const again = await sync(TAGS, []);
 
-    // The groups it made are not in this job's known, so it doesn't take them over.
-    expect(again.result).toEqual({ type: 'failed', jobId: 'job-1', error: 'name taken: QQA 10 (sgid 100)' });
+    expect(again).toEqual(first);
+    expect(sgidsOf(again)).toEqual([100, 101, 102]);
+    expect(writes()).toEqual([]);
     expect(teamspeak.groups()).toEqual(before);
+  });
+
+  it('converges when the same job runs again after a try cut off part-way', async () => {
+    // The first try creates all three groups and sets the first one's permissions, then is refused.
+    teamspeak.failCommand = { prefix: 'servergroupaddperm 101', error: new QueryError('2568', 'insufficient client permissions') };
+    expect((await sync(TAGS, [])).ack).toBe(false);
+    teamspeak.failCommand = { prefix: 'servergroupadd QQB', error: new QueryError('2568', 'insufficient client permissions') };
+    expect((await sync(['QQA 10', 'QQA 20', 'QQB APP', 'QQC APP'], [])).ack).toBe(false);
+
+    const outcome = await sync(['QQA 10', 'QQA 20', 'QQB APP', 'QQC APP'], []);
+
+    expect(outcome.ack).toBe(true);
+    expect(sgidsOf(outcome)).toEqual([100, 101, 102, 103]);
+    expect(positionGroups()).toEqual([
+      { sgid: 100, name: 'QQA 10', permissions: position(4, 56) },
+      { sgid: 101, name: 'QQA 20', permissions: position(3, 57) },
+      { sgid: 102, name: 'QQB APP', permissions: position(2, 58) },
+      { sgid: 103, name: 'QQC APP', permissions: position(1, 59) },
+    ]);
   });
 
   it('asks for a retry, naming what it was doing, when ServerQuery refuses a command part-way', async () => {

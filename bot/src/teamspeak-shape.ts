@@ -40,7 +40,8 @@ export type TsJob =
       /**
        * Make the position groups match `tags`, in order: one server group per tag, named by it, then answer
        * with one `position-groups` result. `known` is every sgid larry believes is a position group (empty on
-       * the first run); a group not in it is never renamed, changed or deleted.
+       * the first run); a group not in it is never renamed, changed or deleted, unless it is an empty group
+       * named by a tag holding nothing but position-group permissions, which an earlier try of the job made.
        */
       type: 'sync-position-groups';
       tags: string[];

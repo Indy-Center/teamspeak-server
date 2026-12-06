@@ -81,10 +81,31 @@ function positionPermissions(talkPower: number, sortId: number): Record<string, 
 }
 
 /**
- * Makes the position groups match `job.tags`, in order. A group is a position group only if `job.known`
- * names it, so any other group is never renamed, changed or deleted. A known group named by a tag keeps
- * it; each other tag takes a leftover known group (renamed) or a new one; known groups left over after
- * that are deleted. Only what differs is changed, so a re-run with the same groups only reads.
+ * Whether `group`, not in the job's `known` but named by one of its tags, is one this job made on an
+ * earlier try (a lease re-pull, or a retry after an error part-way) and so may be taken over: not an
+ * admin group, no members, and no permission but the position permissions, with the needed powers at
+ * POSITION_GROUP_POWER where set. None at all counts, as a try can stop between create and set.
+ * Resolves the group's permissions if so.
+ */
+async function adoptable(session: QuerySession, group: ServerGroup): Promise<Record<string, number> | undefined> {
+  if (ADMIN_GROUPS.includes(group.sgid)) return undefined;
+  const members = await during(`reading group ${group.sgid}'s members`, session.groupMembers(group.sgid));
+  if (members.length > 0) return undefined;
+  const held = await during(`reading group ${group.sgid}'s permissions`, session.groupPermissions(group.sgid));
+  const position = positionPermissions(0, 0);
+  for (const [name, value] of Object.entries(held)) {
+    if (!(name in position)) return undefined;
+    if (name.startsWith('i_group_needed_') && value !== POSITION_GROUP_POWER) return undefined;
+  }
+  return held;
+}
+
+/**
+ * Makes the position groups match `job.tags`, in order. A group is a position group if `job.known`
+ * names it, so any other group is never renamed, changed or deleted, except one `adoptable` finds this
+ * job made on an earlier try, which is taken over for its tag. A known group named by a tag keeps it;
+ * each other tag takes a leftover known group (renamed) or a new one; known groups left over after that
+ * are deleted. Only what differs is changed, so a re-run with the same groups only reads.
  */
 async function syncPositionGroups(session: QuerySession, job: Extract<TsJob, { type: 'sync-position-groups' }>): Promise<Outcome> {
   const { jobId, tags, known } = job;
@@ -101,17 +122,24 @@ async function syncPositionGroups(session: QuerySession, job: Extract<TsJob, { t
   for (const group of ours) if (wanted.has(group.name) && !kept.has(group.name)) kept.set(group.name, group);
   const leftover = ours.filter((group) => kept.get(group.name) !== group);
 
-  // A tag the server already gives a group the job doesn't name: never adopt it, and change nothing.
+  // A tag the server already gives a group the job doesn't name: taken over only if it can be nothing but
+  // a position group an earlier try of this job made; otherwise refused, changing nothing.
+  const adopted = new Map<string, { group: ServerGroup; held: Record<string, number> }>();
   for (const tag of tags) {
     const taken = kept.has(tag) ? undefined : others.find((group) => group.name === tag);
-    if (taken) return giveUp(jobId, `name taken: ${tag} (sgid ${taken.sgid})`);
+    if (!taken) continue;
+    const held = await adoptable(session, taken);
+    if (!held) return giveUp(jobId, `name taken: ${tag} (sgid ${taken.sgid})`);
+    adopted.set(tag, { group: taken, held });
   }
 
-  const firstSortId = Math.max(0, ...others.map((group) => group.sortId)) + 1;
+  // Position groups sort above every other group; a group taken over counts as one of them.
+  const adoptedSgids = new Set([...adopted.values()].map(({ group }) => group.sgid));
+  const firstSortId = Math.max(0, ...others.filter((group) => !adoptedSgids.has(group.sgid)).map((group) => group.sortId)) + 1;
   const result: { tag: string; sgid: number }[] = [];
   for (const [index, tag] of tags.entries()) {
-    let sgid = kept.get(tag)?.sgid;
-    let held: Record<string, number> | undefined;
+    let sgid = kept.get(tag)?.sgid ?? adopted.get(tag)?.group.sgid;
+    let held = adopted.get(tag)?.held;
     if (sgid === undefined) {
       const reused = leftover.shift();
       if (reused) {
