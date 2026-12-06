@@ -20,6 +20,16 @@ export interface QuerySession {
   clientIds(uid: string): Promise<number[]>;
   /** `sendtextmessage` in client mode: a private message to the client with this ID (`clid`). */
   sendText(clientId: number, text: string): Promise<void>;
+  /** `servergrouplist`: every server group, with its name and sort id. */
+  serverGroups(): Promise<ServerGroup[]>;
+  /** `servergroupadd`: a new regular server group named `name`; resolves its sgid. */
+  createServerGroup(name: string): Promise<number>;
+  /** `servergroupdel force=1`: deletes the group even while clients hold it. */
+  deleteServerGroup(group: number): Promise<void>;
+  /** `servergrouppermlist -permsid`: the permissions a group holds, by name (none for a group with none). */
+  groupPermissions(group: number): Promise<Record<string, number>>;
+  /** `servergroupaddperm`, in one command: sets each named permission's value on the group. */
+  setGroupPermissions(group: number, permissions: Record<string, number>): Promise<void>;
   /**
    * Calls `listener` for each client entering the server (`notifycliententerview`), query clients
    * excluded. The subscription belongs to the connection, so a new connection is subscribed again.
@@ -30,6 +40,9 @@ export interface QuerySession {
   /** Logs out and closes the connection. */
   quit(): Promise<void>;
 }
+
+/** A server group as `servergrouplist` shows it. */
+export type ServerGroup = { sgid: number; name: string; sortId: number };
 
 /** Opens a connection, logs in and selects virtual server 1. Rejects if any step fails. */
 export type ConnectQuery = () => Promise<QuerySession>;

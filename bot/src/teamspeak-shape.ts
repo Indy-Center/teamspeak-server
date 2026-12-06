@@ -18,6 +18,18 @@ export type TsJob =
   | {
       jobId: string;
       /**
+       * Give `uid` exactly one position group, `sgid`, or none when it is null: take every other group in
+       * `positionGroups` (all the position groups' sgids) from it. Works by database ID, so the client need
+       * not be connected. `sgid` must be in `positionGroups`; neither may name an admin group.
+       */
+      type: 'set-position-group';
+      uid: string;
+      sgid: number | null;
+      positionGroups: number[];
+    }
+  | {
+      jobId: string;
+      /**
        * Answer with one `accounts` result: every identity in the client database holding at least one of
        * `groups` (the groups the mapping names), with all its server groups, and the UIDs connected now.
        */
@@ -34,6 +46,18 @@ export type TsJob =
       /** The identity's unique identifier (TeamSpeak's `client_unique_identifier`), from its `client-connected` result. */
       uid: string;
       text: string;
+    }
+  | {
+      jobId: string;
+      /**
+       * Make the position groups match `tags`, in order: one server group per tag, named by it, then answer
+       * with one `position-groups` result. `known` is every sgid larry believes is a position group (empty on
+       * the first run); a group not in it is never renamed, changed or deleted, unless it is an empty group
+       * named by a tag holding nothing but position-group permissions, which an earlier try of the job made.
+       */
+      type: 'sync-position-groups';
+      tags: string[];
+      known: number[];
     };
 
 /**
@@ -44,6 +68,7 @@ export type TsJob =
  * identities holding a group the job named, each with all its server groups; `connected` the UIDs connected
  * now, query clients excluded. `client-connected` is sent for each client that enters the server (query
  * clients excluded): its UID, its client ID for this connection (`clid`) and its nickname.
+ * `position-groups` answers `sync-position-groups`: every tag of the job with its group's sgid, in the job's order.
  */
 export type TsResult =
   | { type: 'applied'; jobId: string }
@@ -51,4 +76,5 @@ export type TsResult =
   | { type: 'heartbeat'; at: string }
   | { type: 'reconnected'; at: string }
   | { type: 'accounts'; holders: { uid: string; groups: number[] }[]; connected: string[] }
-  | { type: 'client-connected'; uid: string; clientId: number; nickname: string };
+  | { type: 'client-connected'; uid: string; clientId: number; nickname: string }
+  | { type: 'position-groups'; jobId: string; groups: { tag: string; sgid: number }[] };
