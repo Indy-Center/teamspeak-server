@@ -182,12 +182,31 @@ async function syncPositionGroups(session: QuerySession, job: Extract<TsJob, { t
     const current = held ?? (await during(`reading group ${sgid}'s permissions`, session.groupPermissions(sgid)));
     const wantedPermissions = positionPermissions(tags.length - index, firstSortId + index);
     const changes = Object.fromEntries(Object.entries(wantedPermissions).filter(([name, value]) => current[name] !== value));
-    if (Object.keys(changes).length > 0) await during(`setting group ${sgid}'s permissions`, session.setGroupPermissions(sgid, changes));
+    await setPermissions(session, sgid, changes);
     result.push({ tag, sgid });
   }
   for (const group of leftover) await during(`deleting group ${group.sgid}`, session.deleteServerGroup(group.sgid));
 
   return { jobId, ack: true, result: { type: 'position-groups', jobId, groups: result } };
+}
+
+/**
+ * Sets `changes` on the group in one command. TeamSpeak refuses the whole command without always saying
+ * which permission it refused, so when it does, each is set on its own: the ones allowed are set, and
+ * the error names the first one refused and the value it was to get.
+ */
+async function setPermissions(session: QuerySession, sgid: number, changes: Record<string, number>): Promise<void> {
+  const entries = Object.entries(changes);
+  if (entries.length === 0) return;
+  try {
+    await session.setGroupPermissions(sgid, changes);
+    return;
+  } catch (error) {
+    if (!(error instanceof QueryError)) throw error;
+  }
+  for (const [name, value] of entries) {
+    await during(`setting group ${sgid}'s ${name} to ${value}`, session.setGroupPermissions(sgid, { [name]: value }));
+  }
 }
 
 /** A ServerQuery error from `command` says what the bot was doing, so the log names the group. */

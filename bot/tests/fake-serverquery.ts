@@ -14,6 +14,8 @@ export class FakeTeamSpeak {
   attempts = 0;
   /** Successful logins. */
   logins = 0;
+  /** Permissions the bot may not set on a group: a `servergroupaddperm` naming one fails with 2570. */
+  refusedPermissions = new Set<string>();
   /** The next this-many connection attempts are refused at login. */
   refuseLogins = 0;
   /** While true, connection attempts fail as if the server isn't up. */
@@ -295,6 +297,8 @@ class FakeSession implements QuerySession {
   async setGroupPermissions(group: number, permissions: Record<string, number>): Promise<void> {
     const list = Object.entries(permissions).map(([name, value]) => `${name}=${value}`).join(' ');
     this.server.run(this, `servergroupaddperm ${group} ${list}`, () => {
+      // As TeamSpeak does: one permission the bot may not set refuses the whole command, naming none.
+      if (Object.keys(permissions).some((name) => this.server.refusedPermissions.has(name))) throw new QueryError('2570', 'insufficient permission modify power');
       Object.assign(this.server.group(group).permissions, permissions);
     });
   }
