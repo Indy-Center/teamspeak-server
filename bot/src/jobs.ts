@@ -23,6 +23,8 @@ export async function applyJob(session: QuerySession, job: TsJob): Promise<Outco
     switch (job.type) {
       case 'set-groups':
         return (await setGroups(session, job)) ?? { jobId, ack: true, result: { type: 'applied', jobId } };
+      case 'set-position-group':
+        return (await setPositionGroup(session, job)) ?? { jobId, ack: true, result: { type: 'applied', jobId } };
       case 'report-accounts':
         return { jobId, ack: true, result: await reportAccounts(session, job.groups) };
       case 'send-text':
@@ -56,6 +58,34 @@ async function setGroups(session: QuerySession, job: Extract<TsJob, { type: 'set
   }
   for (const group of job.remove) {
     await during(`removing group ${group}`, tolerate(session.removeServerGroup(databaseId, group), QUERY_ERRORS.notInGroup));
+  }
+  return undefined;
+}
+
+/**
+ * Gives the member exactly one of `positionGroups` (`sgid`), or none when `sgid` is null, by database ID so a
+ * member who is offline has it when they connect. Other groups are left alone.
+ */
+async function setPositionGroup(session: QuerySession, job: Extract<TsJob, { type: 'set-position-group' }>): Promise<Outcome | undefined> {
+  const admin = [job.sgid, ...job.positionGroups].find((group) => group !== null && ADMIN_GROUPS.includes(group));
+  if (admin !== undefined) return giveUp(job.jobId, `admin group ${admin}`);
+  if (job.sgid !== null && !job.positionGroups.includes(job.sgid)) return giveUp(job.jobId, `not a position group: ${job.sgid}`);
+  let databaseId: string;
+  try {
+    databaseId = await session.databaseId(job.uid);
+  } catch (error) {
+    if (isQueryError(error, QUERY_ERRORS.emptyResult)) return giveUp(job.jobId, 'unknown uid');
+    throw error;
+  }
+  // One read, then a command only for what differs: there are hundreds of position groups. A job pulled
+  // again can race, so both commands still count already-done as done.
+  const held = await session.groupsOfClient(databaseId);
+  for (const group of job.positionGroups) {
+    if (group === job.sgid || !held.includes(group)) continue;
+    await during(`removing group ${group}`, tolerate(session.removeServerGroup(databaseId, group), QUERY_ERRORS.notInGroup));
+  }
+  if (job.sgid !== null && !held.includes(job.sgid)) {
+    await during(`adding group ${job.sgid}`, tolerate(session.addServerGroup(databaseId, job.sgid), QUERY_ERRORS.duplicateEntry));
   }
   return undefined;
 }

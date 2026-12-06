@@ -18,6 +18,18 @@ export type TsJob =
   | {
       jobId: string;
       /**
+       * Give `uid` exactly one position group, `sgid`, or none when it is null: take every other group in
+       * `positionGroups` (all the position groups' sgids) from it. Works by database ID, so the client need
+       * not be connected. `sgid` must be in `positionGroups`; neither may name an admin group.
+       */
+      type: 'set-position-group';
+      uid: string;
+      sgid: number | null;
+      positionGroups: number[];
+    }
+  | {
+      jobId: string;
+      /**
        * Answer with one `accounts` result: every identity in the client database holding at least one of
        * `groups` (the groups the mapping names), with all its server groups, and the UIDs connected now.
        */

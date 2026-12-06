@@ -169,6 +169,121 @@ describe('admin groups', () => {
   });
 });
 
+describe('set-position-group', () => {
+  const POSITIONS = [20, 21, 22];
+
+  async function run(job: { sgid: number | null; positionGroups?: number[]; uid?: string }): Promise<void> {
+    larry.enqueue({ jobId: 'job-1', type: 'set-position-group', uid: job.uid ?? UID, sgid: job.sgid, positionGroups: job.positionGroups ?? POSITIONS });
+    start();
+    await vi.advanceTimersByTimeAsync(100);
+  }
+
+  function expectApplied(): void {
+    expect(larry.results).toEqual([{ type: 'applied', jobId: 'job-1' }]);
+    expect(larry.acked).toEqual(['job-1']);
+  }
+
+  it('gives a member with no position group the one asked for', async () => {
+    teamspeak.addClient(UID, '41', [7]);
+    await run({ sgid: 21 });
+    expect(teamspeak.groupsOf(UID)).toEqual([7, 21]);
+    expectApplied();
+  });
+
+  describe('commands sent', () => {
+    const writes = (): string[] => teamspeak.commands.filter((command) => command.startsWith('servergroupaddclient') || command.startsWith('servergroupdelclient'));
+
+    it('sends no add or remove for a member already on sgid', async () => {
+      teamspeak.addClient(UID, '41', [7, 22]);
+      await run({ sgid: 22 });
+      expect(writes()).toEqual([]);
+    });
+
+    it('sends exactly one remove and one add for a swap', async () => {
+      teamspeak.addClient(UID, '41', [7, 20]);
+      await run({ sgid: 22 });
+      expect(writes()).toEqual(['servergroupdelclient 20 41', 'servergroupaddclient 22 41']);
+    });
+
+    it('sends exactly one add for a member with none', async () => {
+      teamspeak.addClient(UID, '41', [7]);
+      await run({ sgid: 21 });
+      expect(writes()).toEqual(['servergroupaddclient 21 41']);
+    });
+
+    it('sends exactly one remove for null when one is held', async () => {
+      teamspeak.addClient(UID, '41', [7, 21]);
+      await run({ sgid: null });
+      expect(writes()).toEqual(['servergroupdelclient 21 41']);
+    });
+  });
+
+  it('swaps another position group for it', async () => {
+    teamspeak.addClient(UID, '41', [7, 20]);
+    await run({ sgid: 22 });
+    expect(teamspeak.groupsOf(UID)).toEqual([7, 22]);
+    expectApplied();
+  });
+
+  it('changes nothing for a member already on it', async () => {
+    teamspeak.addClient(UID, '41', [7, 22]);
+    await run({ sgid: 22 });
+    expect(teamspeak.groupsOf(UID)).toEqual([7, 22]);
+    expectApplied();
+  });
+
+  it('removes every position group held when sgid is null', async () => {
+    teamspeak.addClient(UID, '41', [7, 20, 21]);
+    await run({ sgid: null });
+    expect(teamspeak.groupsOf(UID)).toEqual([7]);
+    expectApplied();
+  });
+
+  it('works for a UID that is not connected', async () => {
+    teamspeak.addClient(UID, '41', []);
+    teamspeak.addClient(OTHER_UID, '42', []);
+    teamspeak.connectClient(OTHER_UID);
+    await run({ sgid: 20 });
+    expect(teamspeak.groupsOf(UID)).toEqual([20]);
+    expectApplied();
+  });
+
+  it('leaves the member\'s other groups untouched', async () => {
+    teamspeak.addClient(UID, '41', [7, 9, 12, 20]);
+    await run({ sgid: 21 });
+    expect(teamspeak.groupsOf(UID)).toEqual([7, 9, 12, 21]);
+  });
+
+  it.each([
+    ['sgid', { sgid: 6, positionGroups: [6, 20] }, 6],
+    ['positionGroups', { sgid: 20, positionGroups: [20, 27] }, 27],
+  ])('refuses an admin group in %s and changes nothing', async (_name, job, group) => {
+    teamspeak.addClient(UID, '41', [7, 20]);
+    await run(job);
+    expect(larry.results).toEqual([{ type: 'failed', jobId: 'job-1', error: `admin group ${group}` }]);
+    expect(larry.acked).toEqual(['job-1']);
+    expect(larry.retried).toEqual([]);
+    expect(teamspeak.groupsOf(UID)).toEqual([7, 20]);
+    expect(teamspeak.commands).toEqual([]);
+  });
+
+  it('refuses an sgid that is not in positionGroups', async () => {
+    teamspeak.addClient(UID, '41', [7, 20]);
+    await run({ sgid: 30 });
+    expect(larry.results).toEqual([{ type: 'failed', jobId: 'job-1', error: 'not a position group: 30' }]);
+    expect(larry.acked).toEqual(['job-1']);
+    expect(teamspeak.groupsOf(UID)).toEqual([7, 20]);
+    expect(teamspeak.commands).toEqual([]);
+  });
+
+  it('fails an unknown UID with "unknown uid" and acks it', async () => {
+    await run({ sgid: 20 });
+    expect(larry.results).toEqual([{ type: 'failed', jobId: 'job-1', error: 'unknown uid' }]);
+    expect(larry.acked).toEqual(['job-1']);
+    expect(larry.retried).toEqual([]);
+  });
+});
+
 describe('report-accounts', () => {
   const THIRD_UID = 'FakeUidCharlieCCCCCCCCCCCC=';
   const FOURTH_UID = 'FakeUidDeltaDDDDDDDDDDDDDD=';
