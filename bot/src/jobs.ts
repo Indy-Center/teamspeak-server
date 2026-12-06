@@ -110,11 +110,14 @@ function positionPermissions(talkPower: number, sortId: number): Record<string, 
   };
 }
 
+/** What TeamSpeak itself gives every group it creates, so a group this job made holds it without the job setting it. */
+const SERVER_GIVEN: readonly string[] = ['b_group_is_permanent'];
+
 /**
  * Whether `group`, not in the job's `known` but named by one of its tags, is one this job made on an
  * earlier try (a lease re-pull, or a retry after an error part-way) and so may be taken over: not an
- * admin group, no members, and no permission but the position permissions, with the needed powers at
- * POSITION_GROUP_POWER where set. None at all counts, as a try can stop between create and set.
+ * admin group, no members, and no permission but the position permissions and what TeamSpeak gives
+ * every new group (SERVER_GIVEN), with the needed powers at POSITION_GROUP_POWER where set. None at all counts, as a try can stop between create and set.
  * Resolves the group's permissions if so, else why not, for the job's error.
  */
 async function adoptable(session: QuerySession, group: ServerGroup): Promise<{ held: Record<string, number> } | { refused: string }> {
@@ -124,6 +127,7 @@ async function adoptable(session: QuerySession, group: ServerGroup): Promise<{ h
   const held = await during(`reading group ${group.sgid}'s permissions`, session.groupPermissions(group.sgid));
   const position = positionPermissions(0, 0);
   for (const [name, value] of Object.entries(held)) {
+    if (SERVER_GIVEN.includes(name)) continue;
     if (!(name in position)) return { refused: `it holds ${name} = ${value}, which no position group does` };
     if (name.startsWith('i_group_needed_') && value !== POSITION_GROUP_POWER) return { refused: `its ${name} is ${value}, not ${POSITION_GROUP_POWER}` };
   }
