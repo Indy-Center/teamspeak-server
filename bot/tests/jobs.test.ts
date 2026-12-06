@@ -190,6 +190,34 @@ describe('set-position-group', () => {
     expectApplied();
   });
 
+  describe('commands sent', () => {
+    const writes = (): string[] => teamspeak.commands.filter((command) => command.startsWith('servergroupaddclient') || command.startsWith('servergroupdelclient'));
+
+    it('sends no add or remove for a member already on sgid', async () => {
+      teamspeak.addClient(UID, '41', [7, 22]);
+      await run({ sgid: 22 });
+      expect(writes()).toEqual([]);
+    });
+
+    it('sends exactly one remove and one add for a swap', async () => {
+      teamspeak.addClient(UID, '41', [7, 20]);
+      await run({ sgid: 22 });
+      expect(writes()).toEqual(['servergroupdelclient 20 41', 'servergroupaddclient 22 41']);
+    });
+
+    it('sends exactly one add for a member with none', async () => {
+      teamspeak.addClient(UID, '41', [7]);
+      await run({ sgid: 21 });
+      expect(writes()).toEqual(['servergroupaddclient 21 41']);
+    });
+
+    it('sends exactly one remove for null when one is held', async () => {
+      teamspeak.addClient(UID, '41', [7, 21]);
+      await run({ sgid: null });
+      expect(writes()).toEqual(['servergroupdelclient 21 41']);
+    });
+  });
+
   it('swaps another position group for it', async () => {
     teamspeak.addClient(UID, '41', [7, 20]);
     await run({ sgid: 22 });

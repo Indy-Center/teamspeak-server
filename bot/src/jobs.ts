@@ -77,11 +77,14 @@ async function setPositionGroup(session: QuerySession, job: Extract<TsJob, { typ
     if (isQueryError(error, QUERY_ERRORS.emptyResult)) return giveUp(job.jobId, 'unknown uid');
     throw error;
   }
+  // One read, then a command only for what differs: there are hundreds of position groups. A job pulled
+  // again can race, so both commands still count already-done as done.
+  const held = await session.groupsOfClient(databaseId);
   for (const group of job.positionGroups) {
-    if (group === job.sgid) continue;
+    if (group === job.sgid || !held.includes(group)) continue;
     await during(`removing group ${group}`, tolerate(session.removeServerGroup(databaseId, group), QUERY_ERRORS.notInGroup));
   }
-  if (job.sgid !== null) {
+  if (job.sgid !== null && !held.includes(job.sgid)) {
     await during(`adding group ${job.sgid}`, tolerate(session.addServerGroup(databaseId, job.sgid), QUERY_ERRORS.duplicateEntry));
   }
   return undefined;
