@@ -134,8 +134,8 @@ async function adoptable(session: QuerySession, group: ServerGroup): Promise<Rec
  * Makes the position groups match `job.tags`, in order. A group is a position group if `job.known`
  * names it, so any other group is never renamed, changed or deleted, except one `adoptable` finds this
  * job made on an earlier try, which is taken over for its tag. A known group named by a tag keeps it;
- * each other tag takes a leftover known group (renamed) or a new one; known groups left over after that
- * are deleted. Only what differs is changed, so a re-run with the same groups only reads.
+ * each other tag gets a new group; a known group no tag names is deleted, never renamed, so no member
+ * is left showing another position's tag. Only what differs is changed, so a re-run with the same groups only reads.
  */
 async function syncPositionGroups(session: QuerySession, job: Extract<TsJob, { type: 'sync-position-groups' }>): Promise<Outcome> {
   const { jobId, tags, known } = job;
@@ -171,14 +171,8 @@ async function syncPositionGroups(session: QuerySession, job: Extract<TsJob, { t
     let sgid = kept.get(tag)?.sgid ?? adopted.get(tag)?.group.sgid;
     let held = adopted.get(tag)?.held;
     if (sgid === undefined) {
-      const reused = leftover.shift();
-      if (reused) {
-        sgid = reused.sgid;
-        await during(`renaming group ${sgid}`, session.renameServerGroup(sgid, tag));
-      } else {
-        sgid = await during(`creating group ${tag}`, session.createServerGroup(tag));
-        held = {}; // A new group holds none of them yet.
-      }
+      sgid = await during(`creating group ${tag}`, session.createServerGroup(tag));
+      held = {}; // A new group holds none of them yet.
     }
     const current = held ?? (await during(`reading group ${sgid}'s permissions`, session.groupPermissions(sgid)));
     const wantedPermissions = positionPermissions(tags.length - index, firstSortId + index);

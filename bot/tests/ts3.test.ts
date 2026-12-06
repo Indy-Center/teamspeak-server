@@ -58,7 +58,6 @@ const answer: Answer = (name, args, positional) => {
       ];
     case 'servergroupadd':
       return args['name'] === 'QQA 20' ? ['error id=1282 msg=database\\sduplicate\\sentry'] : ['sgid=102', OK];
-    case 'servergrouprename':
     case 'servergroupdel':
     case 'servergroupaddperm':
       return [OK];
@@ -163,7 +162,7 @@ describe('ts3Connector', () => {
     await expect(session.sendText(9, 'Hello')).rejects.toMatchObject({ id: '512' });
   });
 
-  it('lists, creates, renames and deletes server groups, passing TeamSpeak error ids on', async () => {
+  it('lists, creates and deletes server groups, passing TeamSpeak error ids on', async () => {
     session = await connect();
     expect(await session.serverGroups()).toEqual([
       { sgid: 6, name: 'Fake Admin', sortId: 10 },
@@ -171,13 +170,11 @@ describe('ts3Connector', () => {
     ]);
     expect(await session.createServerGroup('QQB APP')).toBe(102);
     await expect(session.createServerGroup('QQA 20')).rejects.toMatchObject({ id: '1282' });
-    await session.renameServerGroup(101, 'QQA 30');
     await session.deleteServerGroup(101);
-    expect(server?.commands.slice(-5)).toEqual([
+    expect(server?.commands.slice(-4)).toEqual([
       'servergrouplist',
       'servergroupadd name=QQB\\sAPP type=1',
       'servergroupadd name=QQA\\s20 type=1',
-      'servergrouprename sgid=101 name=QQA\\s30',
       'servergroupdel sgid=101 force=1',
     ]);
   });

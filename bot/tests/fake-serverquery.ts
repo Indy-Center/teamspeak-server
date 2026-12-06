@@ -280,14 +280,6 @@ class FakeSession implements QuerySession {
     return sgid;
   }
 
-  async renameServerGroup(group: number, name: string): Promise<void> {
-    this.server.run(this, `servergrouprename ${group} ${name}`, () => {
-      const target = this.server.group(group);
-      this.server.nameFree(name);
-      target.name = name;
-    });
-  }
-
   async deleteServerGroup(group: number): Promise<void> {
     this.server.run(this, `servergroupdel ${group}`, () => this.server.deleteGroup(group));
   }

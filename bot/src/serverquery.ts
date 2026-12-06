@@ -24,8 +24,6 @@ export interface QuerySession {
   serverGroups(): Promise<ServerGroup[]>;
   /** `servergroupadd`: a new regular server group named `name`; resolves its sgid. */
   createServerGroup(name: string): Promise<number>;
-  /** `servergrouprename`. */
-  renameServerGroup(group: number, name: string): Promise<void>;
   /** `servergroupdel force=1`: deletes the group even while clients hold it. */
   deleteServerGroup(group: number): Promise<void>;
   /** `servergrouppermlist -permsid`: the permissions a group holds, by name (none for a group with none). */

@@ -118,9 +118,6 @@ function session(teamspeak: TeamSpeak): QuerySession {
       const created = await run(() => teamspeak.execute<TeamSpeakQuery.Response>('servergroupadd', { name, type: REGULAR_GROUP }));
       return Number([created].flat()[0]?.['sgid']);
     },
-    async renameServerGroup(group, name) {
-      await run(() => teamspeak.serverGroupRename(String(group), name));
-    },
     async deleteServerGroup(group) {
       await run(() => teamspeak.serverGroupDel(String(group), true));
     },

@@ -395,18 +395,18 @@ describe('sync-position-groups', () => {
     ]);
   });
 
-  it('renames a group when one tag is dropped and another added, rather than deleting and creating', async () => {
+  it('makes a new group and deletes the old when one tag is dropped and another added, never renaming', async () => {
     const known = sgidsOf(await sync(TAGS, []));
     teamspeak.commands.length = 0;
 
     const outcome = await sync(['QQA 10', 'QQA 30', 'QQB APP'], known);
 
-    expect(sgidsOf(outcome)).toEqual([100, 101, 102]);
-    expect(writes()).toEqual(['servergrouprename 101 QQA 30']);
+    expect(sgidsOf(outcome)).toEqual([100, 103, 102]);
+    expect(writes().map((command) => command.split(' ')[0])).toEqual(['servergroupadd', 'servergroupaddperm', 'servergroupdel']);
     expect(positionGroups()).toEqual([
       { sgid: 100, name: 'QQA 10', permissions: position(3, 56) },
-      { sgid: 101, name: 'QQA 30', permissions: position(2, 57) },
       { sgid: 102, name: 'QQB APP', permissions: position(1, 58) },
+      { sgid: 103, name: 'QQA 30', permissions: position(2, 57) },
     ]);
   });
 
@@ -505,7 +505,7 @@ describe('sync-position-groups', () => {
     const before = others();
 
     const known = sgidsOf(await sync(TAGS, []));
-    await sync(['QQA 30'], known); // one renamed, two deleted
+    await sync(['QQA 30'], known); // one made, three deleted
     await sync(['QQB APP', 'QQA 30', 'QQA 40'], [known[0] ?? 0]);
 
     expect(others()).toEqual(before);
