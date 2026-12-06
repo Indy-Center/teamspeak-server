@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startBot, type Bot } from '../src/bot.js';
+import { applyJob, type Outcome } from '../src/jobs.js';
 import { createLarry } from '../src/larry.js';
 import { QueryError } from '../src/serverquery.js';
 import { FakeLarry, LARRY_SECRET, LARRY_URL } from './fake-larry.js';
@@ -281,6 +282,280 @@ describe('set-position-group', () => {
     expect(larry.results).toEqual([{ type: 'failed', jobId: 'job-1', error: 'unknown uid' }]);
     expect(larry.acked).toEqual(['job-1']);
     expect(larry.retried).toEqual([]);
+  });
+});
+
+describe('sync-position-groups', () => {
+  // Made-up groups and tags. The server's other groups: an admin group, the default group and two more,
+  // the highest sort id among them 55, so position groups sort from 56.
+  const OTHERS: { sgid: number; name: string; permissions: Record<string, number> }[] = [
+    { sgid: 6, name: 'Fake Admin', permissions: { i_group_sort_id: 10 } },
+    { sgid: 8, name: 'Fake Guest', permissions: {} },
+    { sgid: 20, name: 'Fake Member', permissions: { i_group_sort_id: 40, i_group_show_name_in_tree: 0 } },
+    { sgid: 21, name: 'Fake Staff', permissions: { i_group_sort_id: 55, i_group_needed_member_add_power: 75 } },
+  ];
+  const TAGS = ['QQA 10', 'QQA 20', 'QQB APP'];
+
+  function position(talkPower: number, sortId: number): Record<string, number> {
+    return {
+      i_client_talk_power: talkPower,
+      i_group_sort_id: sortId,
+      i_group_show_name_in_tree: 1,
+      i_group_needed_member_add_power: 50,
+      i_group_needed_member_remove_power: 50,
+      i_group_needed_modify_power: 50,
+    };
+  }
+
+  beforeEach(() => {
+    for (const group of OTHERS) teamspeak.addGroup(group.sgid, group.name, group.permissions);
+  });
+
+  async function sync(tags: string[], known: number[]): Promise<Outcome> {
+    const session = await teamspeak.connect();
+    try {
+      return await applyJob(session, { jobId: 'job-1', type: 'sync-position-groups', tags, known });
+    } finally {
+      await session.quit();
+    }
+  }
+
+  /** The sgids a `position-groups` outcome reports. */
+  function sgidsOf(outcome: Outcome): number[] {
+    return outcome.result.type === 'position-groups' ? outcome.result.groups.map((group) => group.sgid) : [];
+  }
+
+  function positionGroups(): { sgid: number; name: string; permissions: Record<string, number> }[] {
+    return teamspeak.groups().filter((group) => !OTHERS.some((other) => other.sgid === group.sgid));
+  }
+
+  function writes(): string[] {
+    return teamspeak.commands.filter((command) => !/^servergroup(list|permlist|clientlist)\b/.test(command));
+  }
+
+  it('makes one group per tag on the first run, each with its place in the order, and reports every sgid', async () => {
+    const outcome = await sync(TAGS, []);
+
+    expect(outcome).toEqual({
+      jobId: 'job-1',
+      ack: true,
+      result: {
+        type: 'position-groups',
+        jobId: 'job-1',
+        groups: [
+          { tag: 'QQA 10', sgid: 100 },
+          { tag: 'QQA 20', sgid: 101 },
+          { tag: 'QQB APP', sgid: 102 },
+        ],
+      },
+    });
+    expect(positionGroups()).toEqual([
+      { sgid: 100, name: 'QQA 10', permissions: position(3, 56) },
+      { sgid: 101, name: 'QQA 20', permissions: position(2, 57) },
+      { sgid: 102, name: 'QQB APP', permissions: position(1, 58) },
+    ]);
+  });
+
+  it('only reads when run again with the sgids it reported', async () => {
+    const first = await sync(TAGS, []);
+    teamspeak.commands.length = 0;
+    const before = teamspeak.groups();
+
+    const again = await sync(TAGS, sgidsOf(first));
+
+    expect(again).toEqual(first);
+    expect(teamspeak.commands.length).toBeGreaterThan(0);
+    expect(writes()).toEqual([]);
+    expect(teamspeak.groups()).toEqual(before);
+  });
+
+  it('deletes the group of a tag that was dropped, and moves the rest up', async () => {
+    const known = sgidsOf(await sync(TAGS, []));
+
+    const outcome = await sync(['QQA 10', 'QQB APP'], known);
+
+    expect(sgidsOf(outcome)).toEqual([100, 102]);
+    expect(writes()).toContain('servergroupdel 101');
+    expect(positionGroups()).toEqual([
+      { sgid: 100, name: 'QQA 10', permissions: position(2, 56) },
+      { sgid: 102, name: 'QQB APP', permissions: position(1, 57) },
+    ]);
+  });
+
+  it('creates a group for a tag that was added', async () => {
+    const known = sgidsOf(await sync(['QQA 10', 'QQB APP'], []));
+
+    const outcome = await sync(TAGS, known);
+
+    expect(sgidsOf(outcome)).toEqual([100, 102, 101]);
+    expect(positionGroups()).toEqual([
+      { sgid: 100, name: 'QQA 10', permissions: position(3, 56) },
+      { sgid: 101, name: 'QQB APP', permissions: position(1, 58) },
+      { sgid: 102, name: 'QQA 20', permissions: position(2, 57) },
+    ]);
+  });
+
+  it('renames a group when one tag is dropped and another added, rather than deleting and creating', async () => {
+    const known = sgidsOf(await sync(TAGS, []));
+    teamspeak.commands.length = 0;
+
+    const outcome = await sync(['QQA 10', 'QQA 30', 'QQB APP'], known);
+
+    expect(sgidsOf(outcome)).toEqual([100, 101, 102]);
+    expect(writes()).toEqual(['servergrouprename 101 QQA 30']);
+    expect(positionGroups()).toEqual([
+      { sgid: 100, name: 'QQA 10', permissions: position(3, 56) },
+      { sgid: 101, name: 'QQA 30', permissions: position(2, 57) },
+      { sgid: 102, name: 'QQB APP', permissions: position(1, 58) },
+    ]);
+  });
+
+  it('gives talk power and sort id by the new order when the order changes', async () => {
+    const known = sgidsOf(await sync(TAGS, []));
+    teamspeak.commands.length = 0;
+
+    const outcome = await sync(['QQB APP', 'QQA 10', 'QQA 20'], known);
+
+    expect(sgidsOf(outcome)).toEqual([102, 100, 101]);
+    expect(positionGroups()).toEqual([
+      { sgid: 100, name: 'QQA 10', permissions: position(2, 57) },
+      { sgid: 101, name: 'QQA 20', permissions: position(1, 58) },
+      { sgid: 102, name: 'QQB APP', permissions: position(3, 56) },
+    ]);
+    expect(writes().some((command) => command.startsWith('servergroupadd ') || command.startsWith('servergroupdel'))).toBe(false);
+  });
+
+  it('ignores a known sgid that is no longer on the server', async () => {
+    const known = sgidsOf(await sync(TAGS, []));
+    teamspeak.commands.length = 0;
+
+    const outcome = await sync(TAGS, [...known, 555]);
+
+    expect(outcome.ack).toBe(true);
+    expect(sgidsOf(outcome)).toEqual(known);
+    expect(writes()).toEqual([]);
+    expect(teamspeak.commands.some((command) => command.includes('555'))).toBe(false);
+  });
+
+  it.each([6, 8, 27, 1])('refuses a job whose known names admin group %i, changing nothing', async (admin) => {
+    const known = sgidsOf(await sync(TAGS, []));
+    teamspeak.commands.length = 0;
+    const before = teamspeak.groups();
+
+    const outcome = await sync(['QQA 10'], [...known, admin]);
+
+    expect(outcome).toEqual({ jobId: 'job-1', ack: true, result: { type: 'failed', jobId: 'job-1', error: `admin group ${admin}` } });
+    expect(teamspeak.commands).toEqual([]);
+    expect(teamspeak.groups()).toEqual(before);
+  });
+
+  it.each([
+    ['has a member', { i_group_sort_id: 12 }, true],
+    ['holds a permission a position group does not', { i_group_sort_id: 12, b_client_ignore_antiflood: 1 }, false],
+    ['needs another power to add a member', { i_group_needed_member_add_power: 75 }, false],
+    ['needs another power to modify it', { i_client_talk_power: 2, i_group_needed_modify_power: 0 }, false],
+  ])('fails a tag whose name a group it was not given holds when that group %s, leaving it alone and changing nothing', async (_name, permissions, member) => {
+    teamspeak.addGroup(30, 'QQA 20', permissions);
+    if (member) teamspeak.addClient(UID, '41', [30]);
+    const before = teamspeak.groups();
+
+    const outcome = await sync(TAGS, []);
+
+    expect(outcome).toEqual({ jobId: 'job-1', ack: true, result: { type: 'failed', jobId: 'job-1', error: 'name taken: QQA 20 (sgid 30)' } });
+    expect(writes()).toEqual([]);
+    expect(teamspeak.groups()).toEqual(before);
+    expect(teamspeak.groupsOf(UID)).toEqual(member ? [30] : []);
+  });
+
+  it('never takes over an admin group, even one that looks like a position group', async () => {
+    const before = teamspeak.groups();
+
+    const outcome = await sync(['QQA 10', 'Fake Guest'], []);
+
+    expect(outcome.result).toEqual({ type: 'failed', jobId: 'job-1', error: 'name taken: Fake Guest (sgid 8)' });
+    expect(writes()).toEqual([]);
+    expect(teamspeak.groups()).toEqual(before);
+  });
+
+  it('takes over an empty group holding only position permissions, or none, and gives it its place', async () => {
+    teamspeak.addGroup(30, 'QQA 20', { i_client_talk_power: 9, i_group_needed_member_add_power: 50 });
+    teamspeak.addGroup(31, 'QQB APP');
+
+    const outcome = await sync(TAGS, []);
+
+    expect(outcome.result).toEqual({
+      type: 'position-groups',
+      jobId: 'job-1',
+      groups: [
+        { tag: 'QQA 10', sgid: 100 },
+        { tag: 'QQA 20', sgid: 30 },
+        { tag: 'QQB APP', sgid: 31 },
+      ],
+    });
+    expect(positionGroups()).toEqual([
+      { sgid: 30, name: 'QQA 20', permissions: position(2, 57) },
+      { sgid: 31, name: 'QQB APP', permissions: position(1, 58) },
+      { sgid: 100, name: 'QQA 10', permissions: position(3, 56) },
+    ]);
+  });
+
+  it('never renames, changes or deletes a group not in known', async () => {
+    teamspeak.addGroup(30, 'QQZ 99', { i_client_talk_power: 4, i_group_sort_id: 12 });
+    const others = () => teamspeak.groups().filter((group) => group.sgid < 100);
+    const before = others();
+
+    const known = sgidsOf(await sync(TAGS, []));
+    await sync(['QQA 30'], known); // one renamed, two deleted
+    await sync(['QQB APP', 'QQA 30', 'QQA 40'], [known[0] ?? 0]);
+
+    expect(others()).toEqual(before);
+    for (const sgid of before.map((group) => group.sgid)) {
+      expect(writes().filter((command) => command.split(' ')[1] === String(sgid))).toEqual([]);
+    }
+  });
+
+  it('converges when the same job is applied again, as after its lease ran out, making no second group', async () => {
+    const first = await sync(TAGS, []);
+    const before = teamspeak.groups();
+    teamspeak.commands.length = 0;
+
+    const again = await sync(TAGS, []);
+
+    expect(again).toEqual(first);
+    expect(sgidsOf(again)).toEqual([100, 101, 102]);
+    expect(writes()).toEqual([]);
+    expect(teamspeak.groups()).toEqual(before);
+  });
+
+  it('converges when the same job runs again after a try cut off part-way', async () => {
+    // The first try creates all three groups and sets the first one's permissions, then is refused.
+    teamspeak.failCommand = { prefix: 'servergroupaddperm 101', error: new QueryError('2568', 'insufficient client permissions') };
+    expect((await sync(TAGS, [])).ack).toBe(false);
+    teamspeak.failCommand = { prefix: 'servergroupadd QQB', error: new QueryError('2568', 'insufficient client permissions') };
+    expect((await sync(['QQA 10', 'QQA 20', 'QQB APP', 'QQC APP'], [])).ack).toBe(false);
+
+    const outcome = await sync(['QQA 10', 'QQA 20', 'QQB APP', 'QQC APP'], []);
+
+    expect(outcome.ack).toBe(true);
+    expect(sgidsOf(outcome)).toEqual([100, 101, 102, 103]);
+    expect(positionGroups()).toEqual([
+      { sgid: 100, name: 'QQA 10', permissions: position(4, 56) },
+      { sgid: 101, name: 'QQA 20', permissions: position(3, 57) },
+      { sgid: 102, name: 'QQB APP', permissions: position(2, 58) },
+      { sgid: 103, name: 'QQC APP', permissions: position(1, 59) },
+    ]);
+  });
+
+  it('asks for a retry, naming what it was doing, when ServerQuery refuses a command part-way', async () => {
+    teamspeak.failCommand = { prefix: 'servergroupadd QQA 20', error: new QueryError('2568', 'insufficient client permissions', 4) };
+
+    const outcome = await sync(TAGS, []);
+
+    expect(outcome).toEqual({
+      jobId: 'job-1',
+      ack: false,
+      result: { type: 'failed', jobId: 'job-1', error: 'ServerQuery error 2568: insufficient client permissions (failed_permid 4), creating group QQA 20' },
+    });
   });
 });
 

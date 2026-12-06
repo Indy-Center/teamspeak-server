@@ -1,6 +1,7 @@
 import { QUERY_ERRORS, QueryError, type ConnectQuery, type QuerySession } from '../src/serverquery.js';
 
 type Client = { databaseId: string; groups: Set<number> };
+type Group = { name: string; permissions: Record<string, number> };
 
 /**
  * A fake TeamSpeak server behind ServerQuery. It answers the commands the bot uses with TeamSpeak's
@@ -26,6 +27,53 @@ export class FakeTeamSpeak {
 
   addClient(uid: string, databaseId: string, groups: number[] = []): void {
     this.clients.set(uid, { databaseId, groups: new Set(groups) });
+  }
+
+  /** Server groups by sgid: each a name and its permissions; its sort id is its `i_group_sort_id`. */
+  private readonly serverGroups = new Map<number, Group>();
+  private nextSgid = 100;
+
+  /** A server group already on the server. */
+  addGroup(sgid: number, name: string, permissions: Record<string, number> = {}): void {
+    this.serverGroups.set(sgid, { name, permissions: { ...permissions } });
+    this.nextSgid = Math.max(this.nextSgid, sgid + 1);
+  }
+
+  /** Every server group, by sgid, as the tests read them. */
+  groups(): { sgid: number; name: string; permissions: Record<string, number> }[] {
+    return [...this.serverGroups].sort(([a], [b]) => a - b).map(([sgid, group]) => ({ sgid, name: group.name, permissions: { ...group.permissions } }));
+  }
+
+  /** @internal */
+  group(sgid: number): Group {
+    const group = this.serverGroups.get(sgid);
+    if (!group) throw new QueryError('2560', 'invalid group ID');
+    return group;
+  }
+
+  /** @internal */
+  listGroups(): { sgid: number; name: string; sortId: number }[] {
+    return this.groups().map(({ sgid, name, permissions }) => ({ sgid, name, sortId: permissions['i_group_sort_id'] ?? 0 }));
+  }
+
+  /** @internal TeamSpeak refuses a second group of the same name. */
+  nameFree(name: string): void {
+    if ([...this.serverGroups.values()].some((group) => group.name === name)) throw new QueryError('1282', 'database duplicate entry');
+  }
+
+  /** @internal */
+  createGroup(name: string): number {
+    this.nameFree(name);
+    const sgid = this.nextSgid++;
+    this.serverGroups.set(sgid, { name, permissions: {} });
+    return sgid;
+  }
+
+  /** @internal */
+  deleteGroup(sgid: number): void {
+    this.group(sgid);
+    this.serverGroups.delete(sgid);
+    for (const client of this.clients.values()) client.groups.delete(sgid);
   }
 
   /** Marks a known client as connected now. */
@@ -214,6 +262,49 @@ class FakeSession implements QuerySession {
 
   async sendText(clientId: number, text: string): Promise<void> {
     this.server.run(this, `sendtextmessage ${clientId} ${text}`, () => this.server.deliver(clientId, text));
+  }
+
+  async serverGroups(): Promise<{ sgid: number; name: string; sortId: number }[]> {
+    let groups: { sgid: number; name: string; sortId: number }[] = [];
+    this.server.run(this, 'servergrouplist', () => {
+      groups = this.server.listGroups();
+    });
+    return groups;
+  }
+
+  async createServerGroup(name: string): Promise<number> {
+    let sgid = 0;
+    this.server.run(this, `servergroupadd ${name}`, () => {
+      sgid = this.server.createGroup(name);
+    });
+    return sgid;
+  }
+
+  async renameServerGroup(group: number, name: string): Promise<void> {
+    this.server.run(this, `servergrouprename ${group} ${name}`, () => {
+      const target = this.server.group(group);
+      this.server.nameFree(name);
+      target.name = name;
+    });
+  }
+
+  async deleteServerGroup(group: number): Promise<void> {
+    this.server.run(this, `servergroupdel ${group}`, () => this.server.deleteGroup(group));
+  }
+
+  async groupPermissions(group: number): Promise<Record<string, number>> {
+    let permissions: Record<string, number> = {};
+    this.server.run(this, `servergrouppermlist ${group}`, () => {
+      permissions = { ...this.server.group(group).permissions };
+    });
+    return permissions;
+  }
+
+  async setGroupPermissions(group: number, permissions: Record<string, number>): Promise<void> {
+    const list = Object.entries(permissions).map(([name, value]) => `${name}=${value}`).join(' ');
+    this.server.run(this, `servergroupaddperm ${group} ${list}`, () => {
+      Object.assign(this.server.group(group).permissions, permissions);
+    });
   }
 
   private enterListeners: Parameters<QuerySession['onClientEnter']>[0][] = [];

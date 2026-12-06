@@ -7,6 +7,8 @@ import { QUERY_ERRORS, QueryError, isQueryError, type ConnectQuery, type QuerySe
 const QUERY_CLIENT_TYPE = '1';
 /** `sendtextmessage` targetmode for one client. */
 const TEXT_TO_CLIENT = 1;
+/** `servergroupadd` type for a regular group (0 is a template, 2 a query group). */
+const REGULAR_GROUP = 1;
 /** The virtual server the bot works on. */
 const VIRTUAL_SERVER = '1';
 /** How long connecting, or one command, may take before the connection is given up as broken. */
@@ -106,6 +108,37 @@ function session(teamspeak: TeamSpeak): QuerySession {
     },
     async sendText(clientId, text) {
       await run(() => teamspeak.execute('sendtextmessage', { target: String(clientId), targetmode: TEXT_TO_CLIENT, msg: text }));
+    },
+    async serverGroups() {
+      // Raw, rather than the library's serverGroupList, which keeps group objects in a cache.
+      const groups = await run(() => teamspeak.execute<TeamSpeakQuery.Response>('servergrouplist'));
+      return [groups].flat().map((group) => ({ sgid: Number(group['sgid']), name: String(group['name']), sortId: Number(group['sortid']) }));
+    },
+    async createServerGroup(name) {
+      const created = await run(() => teamspeak.execute<TeamSpeakQuery.Response>('servergroupadd', { name, type: REGULAR_GROUP }));
+      return Number([created].flat()[0]?.['sgid']);
+    },
+    async renameServerGroup(group, name) {
+      await run(() => teamspeak.serverGroupRename(String(group), name));
+    },
+    async deleteServerGroup(group) {
+      await run(() => teamspeak.serverGroupDel(String(group), true));
+    },
+    async groupPermissions(group) {
+      try {
+        const permissions = await run(() => teamspeak.execute<TeamSpeakQuery.Response>('servergrouppermlist', { sgid: String(group) }, ['-permsid']));
+        return Object.fromEntries([permissions].flat().map((permission) => [String(permission['permsid']), Number(permission['permvalue'])]));
+      } catch (error) {
+        // TeamSpeak answers a group holding no permissions with "database empty result set".
+        if (isQueryError(error, QUERY_ERRORS.emptyResult)) return {};
+        throw error;
+      }
+    },
+    async setGroupPermissions(group, permissions) {
+      const entries = Object.entries(permissions).map(([permsid, permvalue]) => ({ permsid, permvalue, permnegated: 0, permskip: 0 }));
+      if (entries.length === 0) return;
+      // One command for them all: `servergroupaddperm sgid=.. permsid=.. permvalue=.. ...|permsid=..`.
+      await run(() => teamspeak.execute('servergroupaddperm', { sgid: String(group) }, entries));
     },
     onClientEnter(listener) {
       teamspeak.on('clientconnect', ({ client }) => {
