@@ -163,7 +163,8 @@ async function syncPositionGroups(session: QuerySession, job: Extract<TsJob, { t
     adopted.set(tag, { group: taken, held });
   }
 
-  // Position groups sort above every other group; a group taken over counts as one of them.
+  // Position groups come after every other group in the group list (TeamSpeak lists lower sort ids first),
+  // in the tags' order; a group taken over counts as one of them.
   const adoptedSgids = new Set([...adopted.values()].map(({ group }) => group.sgid));
   const firstSortId = Math.max(0, ...others.filter((group) => !adoptedSgids.has(group.sgid)).map((group) => group.sortId)) + 1;
   const result: { tag: string; sgid: number }[] = [];
