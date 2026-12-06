@@ -145,6 +145,9 @@ teamspeak-bot (`bot/`) carries out the role sync's TeamSpeak changes. It holds n
 - `b_virtualserver_servergroup_create` and `b_virtualserver_servergroup_delete`: it makes and deletes position groups.
 - `b_virtualserver_servergroup_permission_list`: it reads a group's permissions, to change only what differs. Without it the group list's job fails with `insufficient client permissions (failed_permid 154)`.
 - The permission-modify and grant powers for the six permissions a position group holds: `i_client_talk_power`, `i_group_sort_id`, `i_group_show_name_in_tree`, `i_group_needed_member_add_power`, `i_group_needed_member_remove_power` and `i_group_needed_modify_power`.
+- `b_permission_modify_power_ignore`: it sets talk powers and sort ids in the hundreds. Without it TeamSpeak refuses any value above the bot's `i_permission_modify_power` (50), whatever its grant powers, and the group list's job fails with `insufficient permission modify power, setting group <n>'s i_client_talk_power to <value>`. That power can't be raised instead: `serveradmin` can't give more than its own 100.
+  - Set it as `serveradmin` over ServerQuery (`login serveradmin <password>`, `use sid=1`, then `servergroupaddperm sgid=27 permsid=b_permission_modify_power_ignore permvalue=1 permnegated=0 permskip=0`); a Server Admin in the client can't.
+  - With it the bot's login may be able to set permissions other than those six on a group that needs 50 or less to modify; that hasn't been tested. Admin groups need more than 50, and the jobs only ever write the six.
 
 **The `bot` profile.** The service only starts with `--profile bot`. The deploy passes it, so the bot runs beside TeamSpeak on ALEXANDRIA; CI doesn't. On the server, pass it to any `docker compose` command meant to include the bot, such as `ps`, `logs` and `down`. The bot must never run anywhere else.
 
