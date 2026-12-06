@@ -477,6 +477,16 @@ describe('sync-position-groups', () => {
     expect(teamspeak.groups()).toEqual(before);
   });
 
+  it('takes over a group left as TeamSpeak makes one: permanent, with only its needed powers set', async () => {
+    const asMade = { b_group_is_permanent: 1, i_group_needed_modify_power: 50, i_group_needed_member_add_power: 50, i_group_needed_member_remove_power: 50 };
+    teamspeak.addGroup(32, 'QQA 10', asMade);
+
+    const outcome = await sync(TAGS, []);
+
+    expect(sgidsOf(outcome)).toEqual([32, 100, 101]);
+    expect(positionGroups().find((group) => group.sgid === 32)).toEqual({ sgid: 32, name: 'QQA 10', permissions: { ...asMade, ...position(3, 56) } });
+  });
+
   it('takes over an empty group holding only position permissions, or none, and gives it its place', async () => {
     teamspeak.addGroup(30, 'QQA 20', { i_client_talk_power: 9, i_group_needed_member_add_power: 50 });
     teamspeak.addGroup(31, 'QQB APP');
