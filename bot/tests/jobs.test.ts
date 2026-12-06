@@ -450,18 +450,18 @@ describe('sync-position-groups', () => {
   });
 
   it.each([
-    ['has a member', { i_group_sort_id: 12 }, true],
-    ['holds a permission a position group does not', { i_group_sort_id: 12, b_client_ignore_antiflood: 1 }, false],
-    ['needs another power to add a member', { i_group_needed_member_add_power: 75 }, false],
-    ['needs another power to modify it', { i_client_talk_power: 2, i_group_needed_modify_power: 0 }, false],
-  ])('fails a tag whose name a group it was not given holds when that group %s, leaving it alone and changing nothing', async (_name, permissions, member) => {
+    ['has a member', { i_group_sort_id: 12 }, true, 'it has 1 member'],
+    ['holds a permission a position group does not', { i_group_sort_id: 12, b_client_ignore_antiflood: 1 }, false, 'it holds b_client_ignore_antiflood = 1, which no position group does'],
+    ['needs another power to add a member', { i_group_needed_member_add_power: 75 }, false, 'its i_group_needed_member_add_power is 75, not 50'],
+    ['needs another power to modify it', { i_client_talk_power: 2, i_group_needed_modify_power: 0 }, false, 'its i_group_needed_modify_power is 0, not 50'],
+  ])('fails a tag whose name a group it was not given holds when that group %s, saying why, leaving it alone and changing nothing', async (_name, permissions, member, why) => {
     teamspeak.addGroup(30, 'QQA 20', permissions);
     if (member) teamspeak.addClient(UID, '41', [30]);
     const before = teamspeak.groups();
 
     const outcome = await sync(TAGS, []);
 
-    expect(outcome).toEqual({ jobId: 'job-1', ack: true, result: { type: 'failed', jobId: 'job-1', error: 'name taken: QQA 20 (sgid 30)' } });
+    expect(outcome).toEqual({ jobId: 'job-1', ack: true, result: { type: 'failed', jobId: 'job-1', error: `name taken: QQA 20 (sgid 30): ${why}` } });
     expect(writes()).toEqual([]);
     expect(teamspeak.groups()).toEqual(before);
     expect(teamspeak.groupsOf(UID)).toEqual(member ? [30] : []);
@@ -472,7 +472,7 @@ describe('sync-position-groups', () => {
 
     const outcome = await sync(['QQA 10', 'Fake Guest'], []);
 
-    expect(outcome.result).toEqual({ type: 'failed', jobId: 'job-1', error: 'name taken: Fake Guest (sgid 8)' });
+    expect(outcome.result).toEqual({ type: 'failed', jobId: 'job-1', error: 'name taken: Fake Guest (sgid 8): it is an admin group' });
     expect(writes()).toEqual([]);
     expect(teamspeak.groups()).toEqual(before);
   });

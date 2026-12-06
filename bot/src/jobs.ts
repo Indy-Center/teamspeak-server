@@ -115,19 +115,19 @@ function positionPermissions(talkPower: number, sortId: number): Record<string, 
  * earlier try (a lease re-pull, or a retry after an error part-way) and so may be taken over: not an
  * admin group, no members, and no permission but the position permissions, with the needed powers at
  * POSITION_GROUP_POWER where set. None at all counts, as a try can stop between create and set.
- * Resolves the group's permissions if so.
+ * Resolves the group's permissions if so, else why not, for the job's error.
  */
-async function adoptable(session: QuerySession, group: ServerGroup): Promise<Record<string, number> | undefined> {
-  if (ADMIN_GROUPS.includes(group.sgid)) return undefined;
+async function adoptable(session: QuerySession, group: ServerGroup): Promise<{ held: Record<string, number> } | { refused: string }> {
+  if (ADMIN_GROUPS.includes(group.sgid)) return { refused: 'it is an admin group' };
   const members = await during(`reading group ${group.sgid}'s members`, session.groupMembers(group.sgid));
-  if (members.length > 0) return undefined;
+  if (members.length > 0) return { refused: `it has ${members.length} ${members.length === 1 ? 'member' : 'members'}` };
   const held = await during(`reading group ${group.sgid}'s permissions`, session.groupPermissions(group.sgid));
   const position = positionPermissions(0, 0);
   for (const [name, value] of Object.entries(held)) {
-    if (!(name in position)) return undefined;
-    if (name.startsWith('i_group_needed_') && value !== POSITION_GROUP_POWER) return undefined;
+    if (!(name in position)) return { refused: `it holds ${name} = ${value}, which no position group does` };
+    if (name.startsWith('i_group_needed_') && value !== POSITION_GROUP_POWER) return { refused: `its ${name} is ${value}, not ${POSITION_GROUP_POWER}` };
   }
-  return held;
+  return { held };
 }
 
 /**
@@ -158,9 +158,9 @@ async function syncPositionGroups(session: QuerySession, job: Extract<TsJob, { t
   for (const tag of tags) {
     const taken = kept.has(tag) ? undefined : others.find((group) => group.name === tag);
     if (!taken) continue;
-    const held = await adoptable(session, taken);
-    if (!held) return giveUp(jobId, `name taken: ${tag} (sgid ${taken.sgid})`);
-    adopted.set(tag, { group: taken, held });
+    const answer = await adoptable(session, taken);
+    if ('refused' in answer) return giveUp(jobId, `name taken: ${tag} (sgid ${taken.sgid}): ${answer.refused}`);
+    adopted.set(tag, { group: taken, held: answer.held });
   }
 
   // Position groups come after every other group in the group list (TeamSpeak lists lower sort ids first),
